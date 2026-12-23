@@ -1,0 +1,46 @@
+services:
+  handwise:
+    build: .
+    image: handwise:latest
+    container_name: handwise
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Screen size of the virtual display / browser window.
+      SCREEN: "1920x1080x24"
+      # Browser/server timezone (IANA name); override in .env.
+      TZ: "${TZ:-Asia/Shanghai}"
+      # One container per account profile; change name + volume per account.
+      PROFILE_NAME: "${PROFILE_NAME:-default}"
+      # Tokenless local takeover: viewer Take over/Done without typing
+      # the VNC password. Safe only because ports below bind host
+      # 127.0.0.1 and the server additionally requires an allowlisted
+      # viewer Origin + custom header (web pages in the container
+      # browser cannot forge those). Set
+      # TAKEOVER_LOCAL_NO_TOKEN=0 in .env to disable — REQUIRED before
+      # publishing ports on LAN/public interfaces.
+      TAKEOVER_LOCAL_NO_TOKEN: "${TAKEOVER_LOCAL_NO_TOKEN:-1}"
+    ports:
+      # Bound to localhost on purpose. Reach from other devices only via
+      # Tailscale or an authenticated reverse proxy — never raw public ports.
+      - "127.0.0.1:6080:6080"   # fullscreen viewer (view-only VNC + takeover pill)
+      - "127.0.0.1:6081:6081"   # writable VNC control, only alive during takeover
+      - "127.0.0.1:8787:8787"   # REST + MCP API
+    volumes:
+      - browser-profiles:/home/browser/profiles
+      - browser-downloads:/home/browser/downloads
+      # Extra CA for TLS-inspecting proxies (optional): mount the PEM
+      # cert and set EXTRA_CA_CERT_FILE=/run/extra-ca.crt in .env.
+      # - ./extra-ca.crt:/run/extra-ca.crt:ro
+    shm_size: "1gb"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8787/health | grep -q '\"ready\":true'"]
+      interval: 15s
+      timeout: 5s
+      start_period: 40s
+      retries: 4
+
+volumes:
+  browser-profiles:
+  browser-downloads:

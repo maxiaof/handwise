@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Handwise</title>
+<style>
+  html, body { margin:0; padding:0; height:100%; background:#000; overflow:hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans SC", sans-serif; }
+  #screen { position:fixed; inset:0; }
+  #screen canvas { display:block; }
+  /* Floating control pill: the VNC picture fills the
+     viewport, controls hover above it. No sidebar, no toolbar. */
+  #pill {
+    position:fixed; left:50%; bottom:18px; transform:translateX(-50%);
+    display:flex; align-items:center; gap:10px; z-index:10;
+    background:rgba(20,20,24,.82); color:#f2f2f5; border:1px solid rgba(255,255,255,.14);
+    border-radius:999px; padding:8px 10px 8px 16px; backdrop-filter:blur(8px);
+    box-shadow:0 8px 32px rgba(0,0,0,.45); user-select:none; white-space:nowrap;
+  }
+  #dot { width:9px; height:9px; border-radius:50%; background:#8e8e93; flex:none; }
+  #dot.view { background:#30d158; }
+  #dot.human { background:#ff9f0a; }
+  #status { font-size:13px; color:#e8e8ec; }
+  button {
+    font:inherit; font-size:13px; border:0; border-radius:999px; cursor:pointer;
+    padding:7px 16px; background:#0a84ff; color:#fff;
+  }
+  button.done { background:#30d158; color:#062b12; font-weight:600; }
+  button.ghost { background:rgba(255,255,255,.12); color:#f2f2f5; padding:7px 12px; }
+  button:disabled { opacity:.5; cursor:default; }
+  #setup {
+    position:fixed; inset:0; z-index:20; display:none; align-items:center; justify-content:center;
+    background:rgba(0,0,0,.55);
+  }
+  #setup .card {
+    background:#1a1d23; color:#e6e8eb; border:1px solid #33373f;
+    border-radius:6px; padding:16px; width:min(320px, 92vw); box-sizing:border-box;
+  }
+  #setup h1 { font-size:14px; font-weight:600; margin:0; }
+  #setup h1 .sub { color:#8b919c; font-weight:400; font-size:12px; margin-left:6px; }
+  #setup p { font-size:12px; color:#8b919c; margin:6px 0 0; }
+  #setup label { display:block; font-size:12px; color:#9aa0a8; margin:12px 0 4px; }
+  #setup input {
+    width:100%; box-sizing:border-box; font:inherit; font-size:13px;
+    background:#101216; color:#e6e8eb; border:1px solid #3a3f48;
+    border-radius:4px; padding:6px 8px; outline:none;
+  }
+  #setup input:focus { border-color:#2f6feb; }
+  #setup .row { display:flex; gap:8px; margin-top:14px; justify-content:flex-end; }
+  #setup .row button { border-radius:4px; padding:4px 12px; background:#2f6feb; }
+  #error { color:#f85149; font-size:12px; min-height:16px; margin-top:8px; }
+</style>
+</head>
+<body>
+<div id="screen"></div>
+<!-- Hidden IME capture (from the earlier custom noVNC page): during
+     takeover, clicking the picture focuses this so the local input
+     method composes Chinese etc. directly into the remote browser. -->
+<textarea id="ime-input" aria-hidden="true" tabindex="-1" autocomplete="off"
+  autocapitalize="off" autocorrect="off" spellcheck="false"
+  style="position:fixed;left:-9999px;top:0;width:10px;height:10px;opacity:0"></textarea>
+
+<div id="pill">
+  <span id="dot"></span>
+  <span id="status">连接中…</span>
+  <button id="takeoverBtn" disabled>接管</button>
+  <button id="fullscreenBtn" class="ghost" title="全屏">⛶</button>
+</div>
+
+<div id="setup">
+  <div class="card">
+    <h1>Handwise<span class="sub">浏览器</span></h1>
+    <label for="vncPassword">VNC 密码</label>
+    <input id="vncPassword" type="password" autocomplete="off">
+    <div id="error"></div>
+    <div class="row"><button id="setupOk">连接</button></div>
+  </div>
+</div>
+
+<script type="module">
+import RFB from './novnc/core/rfb.js';
+import Keyboard from './novnc/core/input/keyboard.js';
+import KeyTable from './novnc/core/input/keysym.js';
+import keysyms from './novnc/core/input/keysymdef.js';
+
+// Ports: view channel 6080 (x11vnc -viewonly, always on), control
+// channel 6081 (exists only during takeover), API 8787.
+const host = location.hostname || '127.0.0.1';
+const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+const VIEW_WS = `${proto}://${host}:6080/websockify`;
+const CONTROL_WS = `${proto}://${host}:6081/websockify`;
+const API = location.port === '8787' ? '' : `http://${host}:8787`;
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get vnc() { return sessionStorage.getItem('handwise.vncPassword') || ''; },
+  set(vnc) {
+    if (vnc) sessionStorage.setItem('handwise.vncPassword', vnc);
+  },
+};
+
+let rfb = null;
+let mode = 'view'; // view | human
+let localNoToken = false; // server TAKEOVER_LOCAL_NO_TOKEN (local viewer origin)
+let sessionId = null;
+let heartbeatTimer = null;
+
+// Keyboard + IME: noVNC's Keyboard turns keydown/keyup into RFB key
+// events; IME composition happens in the hidden textarea and committed
+// text is sent as Unicode keysyms. Grabbed only in human mode, so the
+// view-only state cannot inject input from this page either (the view
+// VNC channel is also read-only server-side).
+const imeInput = $('ime-input');
+const remoteKeyboard = new Keyboard(imeInput);
+remoteKeyboard.onkeyevent = (keysym, code, down) => {
+  if (rfb && mode === 'human') rfb.sendKey(keysym, code, down);
+};
+const letImeThrough = (e) => {
+  if (e.isComposing || e.keyCode === 229) e.stopImmediatePropagation();
+};
+imeInput.addEventListener('keydown', letImeThrough, true);
+imeInput.addEventListener('keyup', letImeThrough, true);
+let composing = false;
+let justComposed = false;
+function sendText(text) {
+  if (!rfb || mode !== 'human' || !text) return;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (ch === '\n' || ch === '\r') rfb.sendKey(KeyTable.XK_Return, 'Enter');
+    else if (ch === '\t') rfb.sendKey(KeyTable.XK_Tab, 'Tab');
+    else if (cp === 0x20) rfb.sendKey(0x20, 'Space');
+    else rfb.sendKey(keysyms.lookup(cp));
+  }
+}
+imeInput.addEventListener('compositionstart', () => { composing = true; });
+imeInput.addEventListener('compositionend', (e) => {
+  composing = false;
+  const text = e.data || imeInput.value;
+  imeInput.value = '';
+  justComposed = true;
+  if (text) sendText(text);
+});
+imeInput.addEventListener('input', (e) => {
+  if (justComposed) { justComposed = false; imeInput.value = ''; return; }
+  if (composing || e.isComposing) return;
+  const data = e.data || '';
+  imeInput.value = '';
+  if (data && /[^\x00-\x7f]/.test(data)) sendText(data);
+});
+$('screen').addEventListener('pointerdown', () => {
+  if (mode === 'human') { try { imeInput.focus({ preventScroll: true }); } catch {} }
+});
+
+function setStatus(text, dotClass) {
+  $('status').textContent = text;
+  $('dot').className = dotClass || '';
+  const btn = $('takeoverBtn');
+  btn.disabled = false;
+  if (mode === 'human') { btn.textContent = '完成'; btn.className = 'done'; }
+  else { btn.textContent = '接管'; btn.className = ''; }
+}
+
+function connect(url, viewOnly) {
+  if (rfb) { try { rfb.disconnect(); } catch {} rfb = null; }
+  $('screen').innerHTML = '';
+  rfb = new RFB($('screen'), url, {
+    credentials: { password: store.vnc },
+    shared: true,
+  });
+  rfb.viewOnly = viewOnly;
+  rfb.scaleViewport = true;
+  rfb.resizeSession = false; // window geometry is locked server-side
+  rfb.background = '#000';
+  rfb.focusOnClick = false;
+  rfb.addEventListener('connect', () => {
+    if (mode === 'human') {
+      remoteKeyboard.grab();
+      try { imeInput.focus({ preventScroll: true }); } catch {}
+    } else {
+      remoteKeyboard.ungrab();
+    }
+    setStatus(mode === 'human' ? '人工操控中 · 模型已暂停' : '观看中 · 模型操控',
+      mode === 'human' ? 'human' : 'view');
+  });
+  rfb.addEventListener('disconnect', (e) => {
+    if (e.detail && e.detail.clean) return;
+    setStatus('连接断开，2 秒后重连…');
+    setTimeout(() => connect(mode === 'human' ? CONTROL_WS : VIEW_WS, mode !== 'human'), 2000);
+  });
+  rfb.addEventListener('securityfailure', () => {
+    sessionStorage.removeItem('handwise.vncPassword');
+    showSetup('VNC 密码不对，重新输入。');
+  });
+  rfb.addEventListener('credentialsrequired', () => showSetup('需要 VNC 密码。'));
+}
+
+// Ask the server whether tokenless local takeover is on. The custom
+// header + this page's allowlisted Origin are what the server checks;
+// a page inside the container browser cannot forge either.
+async function refreshLocalMode() {
+  try {
+    const res = await fetch(API + '/takeover/status', {
+      headers: {
+        'x-handwise-takeover': '1',
+        ...(store.vnc ? { 'x-handwise-vnc-password': store.vnc } : {}),
+      },
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      localNoToken = data.localNoToken === true;
+    }
+  } catch { /* keep token flow */ }
+  return localNoToken;
+}
+
+async function api(pathName, body) {
+  const headers = {
+    'content-type': 'application/json',
+    'x-handwise-takeover': '1',
+  };
+  if (store.vnc) headers['x-handwise-vnc-password'] = store.vnc;
+  const res = await fetch(API + pathName, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body || {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.hint || data.error || `请求失败 (${res.status})`);
+  }
+  return data;
+}
+
+async function takeover() {
+  if (!localNoToken) await refreshLocalMode();
+  if (!localNoToken && !store.vnc) { showSetup('接管需要先输入 VNC 密码。'); return; }
+  $('takeoverBtn').disabled = true;
+  setStatus('正在接管…');
+  try {
+    const status = await api('/takeover/start', {});
+    sessionId = status.sessionId;
+    mode = 'human';
+    connect(CONTROL_WS, false);
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(() => {
+      api('/takeover/heartbeat', { sessionId }).catch(() => {
+        // Session expired/released server-side: fall back to view.
+        mode = 'view'; sessionId = null;
+        clearInterval(heartbeatTimer);
+        connect(VIEW_WS, true);
+      });
+    }, 20000);
+  } catch (err) {
+    mode = 'view';
+    setStatus(`接管失败：${err.message}`, 'view');
+    $('takeoverBtn').disabled = false;
+    if (!store.vnc) showSetup('本机免令牌接管未开启，请先输入 VNC 密码。');
+  }
+}
+
+async function finish() {
+  $('takeoverBtn').disabled = true;
+  setStatus('正在交接…');
+  try {
+    await api('/takeover/finish', {});
+  } catch (err) {
+    setStatus(`完成失败：${err.message}（可重试）`, 'human');
+    $('takeoverBtn').disabled = false;
+    return;
+  }
+  clearInterval(heartbeatTimer);
+  mode = 'view'; sessionId = null;
+  connect(VIEW_WS, true);
+}
+
+$('takeoverBtn').addEventListener('click', () => (mode === 'human' ? finish() : takeover()));
+$('fullscreenBtn').addEventListener('click', () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen();
+});
+
+function showSetup(message) {
+  $('error').textContent = message || '';
+  $('vncPassword').value = store.vnc;
+  $('setup').style.display = 'flex';
+}
+$('setupOk').addEventListener('click', () => {
+  store.set($('vncPassword').value.trim());
+  if (!store.vnc) { $('error').textContent = 'VNC 密码必填。'; return; }
+  $('setup').style.display = 'none';
+  connect(mode === 'human' ? CONTROL_WS : VIEW_WS, mode !== 'human');
+});
+
+// A view link (?token=...&api=...) from the MCP create_view_link tool
+// is exchanged for the VNC password so the human lands straight in
+// the fullscreen viewer (still view-only until Take over). The token
+// is stripped from the URL after exchange.
+async function start() {
+  const params = new URLSearchParams(location.search);
+  const linkToken = params.get('token');
+  if (linkToken) {
+    const apiBase = (params.get('api') || `http://${host}:8787`).replace(/\/+$/, '');
+    setStatus('正在验证链接…');
+    try {
+      const res = await fetch(`${apiBase}/view-token?token=${encodeURIComponent(linkToken)}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.password) store.set(data.password);
+      else { showSetup('链接无效或已过期，请输入 VNC 密码。'); return; }
+    } catch {
+      showSetup('无法验证链接，请手动输入 VNC 密码。');
+      return;
+    }
+    history.replaceState(null, '', location.pathname);
+  }
+  await refreshLocalMode();
+  if (!store.vnc) showSetup('');
+  else connect(VIEW_WS, true);
+}
+start();
+</script>
+</body>
+</html>

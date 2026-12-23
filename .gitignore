@@ -1,0 +1,9 @@
+.env
+profiles/
+downloads/
+verify/*
+audit.jsonl
+CLAUDE_TASK.md
+node_modules/
+*.log
+.DS_Store

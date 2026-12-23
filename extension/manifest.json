@@ -1,0 +1,31 @@
+{
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "all_frames": false,
+      "js": [
+        "content.js"
+      ],
+      "matches": [
+        "<all_urls>"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "description": "Handwise observation extension: reports interactive elements and draws the agent cursor overlay. Input is real X11 input, not synthetic DOM events.",
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "manifest_version": 3,
+  "name": "Handwise Eyes",
+  "permissions": [
+    "tabs",
+    "activeTab",
+    "alarms",
+    "scripting",
+    "webNavigation"
+  ],
+  "version": "0.5.0"
+}

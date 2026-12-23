@@ -1,0 +1,24 @@
+{
+  "description": "Handwise \u2014 a self-hosted browser worker for AI agents: real headed Chromium in Docker, planner + execution layer, MCP interface, real input, no CDP.",
+  "engines": {
+    "node": ">=22"
+  },
+  "name": "handwise",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "for f in src/*.mjs extension/*.js test/*.mjs; do node --check \"$f\" || exit 1; done"
+  },
+  "type": "module",
+  "version": "0.11.4",
+  "license": "Apache-2.0",
+  "author": "maxiaof",
+  "homepage": "https://github.com/maxiaof/handwise",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/maxiaof/handwise.git"
+  },
+  "bugs": {
+    "url": "https://github.com/maxiaof/handwise/issues"
+  }
+}

@@ -1,0 +1,10 @@
+.git
+.env
+profiles
+downloads
+verify
+test
+*.md
+.github
+audit.jsonl
+node_modules

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Handwise window-manager policy (Openbox).
+
+  The browser runs as a normal headed Chromium (tab strip and address
+  bar visible, no window-control buttons: launch-browser.sh forces
+  browser.custom_chrome_frame=false so Chromium does not draw its own
+  minimize/maximize/close buttons) pinned to the top-left corner and
+  maximized so its screen coordinates stay stable for observe/click:
+  - no window-manager decorations;
+  - placed at 0,0 and maximized on a single desktop;
+  - no keyboard/mouse bindings: Alt+drag move, Alt+F8 resize and the
+    root menu are unavailable.
+  Closing the window is allowed; the browser can be relaunched with the
+  restart_browser MCP tool or POST /browser/restart.
+-->
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <resistance>
+    <strength>0</strength>
+    <screen_edge_strength>0</screen_edge_strength>
+  </resistance>
+  <focus>
+    <focusNew>yes</focusNew>
+    <followMouse>no</followMouse>
+    <focusLast>yes</focusLast>
+    <underMouse>no</underMouse>
+    <focusDelay>0</focusDelay>
+    <raiseOnFocus>no</raiseOnFocus>
+  </focus>
+  <placement>
+    <policy>Smart</policy>
+    <center>no</center>
+    <monitor>Primary</monitor>
+  </placement>
+  <desktops>
+    <number>1</number>
+    <firstdesk>1</firstdesk>
+    <names>
+      <name>Handwise</name>
+    </names>
+    <popupTime>0</popupTime>
+  </desktops>
+  <applications>
+    <application class="*">
+      <decor>no</decor>
+      <iconic>no</iconic>
+      <position force="yes">0,0</position>
+      <maximized>yes</maximized>
+      <focus>yes</focus>
+    </application>
+  </applications>
+  <keyboard>
+    <chainQuitKey>C-g</chainQuitKey>
+  </keyboard>
+  <mouse>
+    <!-- No bindings: no drag/resize/close mousebindings, no root menu. -->
+  </mouse>
+</openbox_config>
